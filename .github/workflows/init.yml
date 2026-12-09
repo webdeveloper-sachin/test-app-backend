@@ -1,0 +1,126 @@
+name: Initialize from template
+on:
+  push:
+    branches: [main]
+    paths: ['app.json']
+
+jobs:
+  init:
+    runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.is_template }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+
+      - name: Read and validate config
+        id: config
+        run: |
+          SUBDOMAIN=$(jq -r '.subdomain' app.json)
+          DATABASE=$(jq -r '.database' app.json)
+          PORT=$(jq -r '.port' app.json)
+
+          if [ "$SUBDOMAIN" = "CHANGE_ME" ] || [ -z "$SUBDOMAIN" ]; then
+            echo "Subdomain not configured yet, skipping"
+            echo "skip=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          if ! echo "$SUBDOMAIN" | grep -qE '^[a-z][a-z0-9-]*$'; then
+            echo "ERROR: subdomain must be lowercase letters, numbers, hyphens and start with a letter."
+            exit 1
+          fi
+
+          if ! echo "$PORT" | grep -qE '^4[0-9]{3}$'; then
+            echo "ERROR: port must be between 4000 and 4999 (staging uses port + 1000)."
+            exit 1
+          fi
+
+          DB_ROLE=""
+          DB_SCHEMA=""
+          if [ "$DATABASE" = "true" ]; then
+            DB_SCHEMA=$(echo "$SUBDOMAIN" | sed 's/-api$//' | tr '-' '_')
+            DB_ROLE="${DB_SCHEMA}_app"
+          fi
+
+          echo "subdomain=$SUBDOMAIN" >> $GITHUB_OUTPUT
+          echo "database=$DATABASE" >> $GITHUB_OUTPUT
+          echo "port=$PORT" >> $GITHUB_OUTPUT
+          echo "db_role=$DB_ROLE" >> $GITHUB_OUTPUT
+          echo "db_schema=$DB_SCHEMA" >> $GITHUB_OUTPUT
+          echo "skip=false" >> $GITHUB_OUTPUT
+
+      - name: Apply template substitutions
+        if: steps.config.outputs.skip != 'true'
+        run: |
+          SUBDOMAIN="${{ steps.config.outputs.subdomain }}"
+          DATABASE="${{ steps.config.outputs.database }}"
+          PORT="${{ steps.config.outputs.port }}"
+          STAGING_PORT=$((PORT + 1000))
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+
+          # 1. Placeholder replace
+          find public -type f -exec sed -i "s/__SUBDOMAIN__/$SUBDOMAIN/g" {} +
+
+          # 2. Compose file generator
+          gen_compose() {
+            FILE="$1"; NAME="$2"; TAG="$3"; HOST_PORT="$4"; ENV_FILE="$5"
+            {
+              echo "services:"
+              echo "  ${NAME}:"
+              echo "    image: ${IMAGE}:${TAG}"
+              echo "    container_name: ${NAME}"
+              echo "    restart: always"
+              echo "    ports:"
+              echo "      - \"127.0.0.1:${HOST_PORT}:80\""
+              if [ "$DATABASE" = "true" ]; then
+                echo "    env_file:"
+                echo "      - ${ENV_FILE}"
+                echo "    networks:"
+                echo "      - db-network"
+                echo ""
+                echo "networks:"
+                echo "  db-network:"
+                echo "    external: true"
+              fi
+            } > "$FILE"
+          }
+          gen_compose docker-compose.yml "$SUBDOMAIN" latest "$PORT" .env.prod
+          gen_compose docker-compose.staging.yml "staging-$SUBDOMAIN" dev-latest "$STAGING_PORT" .env.staging
+
+          # 3. Backend-only files
+          if [ "$DATABASE" = "true" ]; then
+            mkdir -p utils
+            cp templates/backend/utils/*.js utils/
+          fi
+
+          # 4. Cleanup
+          rm -rf templates
+          rm -f .github/workflows/init.yml
+          rm -f app.json
+
+          # 5. Lock file
+          if [ "$DATABASE" = "true" ]; then
+            jq -n \
+              --arg sub "$SUBDOMAIN" --argjson db true --argjson port "$PORT" \
+              --arg role "${{ steps.config.outputs.db_role }}" \
+              --arg schema "${{ steps.config.outputs.db_schema }}" \
+              '{subdomain:$sub, database:$db, port:$port, db_role:$role, db_schema:$schema}' \
+              > .app-lock.json
+          else
+            jq -n --arg sub "$SUBDOMAIN" --argjson db false --argjson port "$PORT" \
+              '{subdomain:$sub, database:$db, port:$port}' > .app-lock.json
+          fi
+
+      - name: Commit and push
+        if: steps.config.outputs.skip != 'true'
+        run: |
+          git config user.name "init-bot"
+          git config user.email "init-bot@users.noreply.github.com"
+          git add -A
+          git commit -m "Initialize: ${{ steps.config.outputs.subdomain }}"
+          git push
+
+      - name: Create staging branch
+        if: steps.config.outputs.skip != 'true'
+        run: git push origin HEAD:dev

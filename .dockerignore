@@ -1,0 +1,11 @@
+.git
+.github
+.gitignore
+.dockerignore
+.app-lock.json
+README.md
+node_modules
+dist
+build
+.env
+.env.*

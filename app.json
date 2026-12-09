@@ -1,0 +1,5 @@
+{
+  "subdomain": "CHANGE_ME",
+  "database": false,
+  "port": 4001
+}
