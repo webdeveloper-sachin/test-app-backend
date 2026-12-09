@@ -1,5 +1,0 @@
-{
-  "subdomain": "test-app-api",
-  "database": true,
-  "port": 4001
-}

@@ -1,0 +1,15 @@
+services:
+  staging-test-app-api:
+    image: ghcr.io/webdeveloper-sachin/test-app-backend:dev-latest
+    container_name: staging-test-app-api
+    restart: always
+    ports:
+      - "127.0.0.1:5001:80"
+    env_file:
+      - .env.staging
+    networks:
+      - db-network
+
+networks:
+  db-network:
+    external: true

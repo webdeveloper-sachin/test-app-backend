@@ -1,0 +1,7 @@
+{
+  "subdomain": "test-app-api",
+  "database": true,
+  "port": 4001,
+  "db_role": "test_app_app",
+  "db_schema": "test_app"
+}
